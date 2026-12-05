@@ -79,6 +79,13 @@ so the same voyage from two members lands once).
   and the server matches it to the dispatcher's "at sea" entry and completes
   it in place with the dispatcher's original times kept. Voyages collected
   this way are tagged `[EST]` in their notes.
+
+  The site and the Discord bot show who sent each voyage and who collected
+  it. The collector is whoever's game collected it. "Sent by" names the
+  first member whose plugin saw the submarine leave, as long as that was
+  within a few minutes of the send; a voyage first seen later (say, by
+  someone who walks into the workshop an hour after it left) is left with
+  no sender rather than a wrong one.
 - **Voyages sent out while you were away from the workshop** are only seen
   when you come back, so the plugin doesn't use the moment it saw them as the
   launch time. It works the launch time out from the voyage's schedule
