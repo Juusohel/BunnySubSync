@@ -161,9 +161,13 @@ public sealed class GameDataUploader
                 // retried on the next load.
                 Plugin.Log.Warning(
                     $"Game data {version}: {result.Outcome} (HTTP {result.Status?.ToString() ?? "none"}); retrying on next load");
-                Report(result.Outcome == ApiOutcome.TokenRejected
-                           ? "The server rejected the plugin token — re-pair above."
-                           : $"Upload failed. {ServerStatus.Describe(result)}",
+                Report(result.Outcome switch
+                       {
+                           ApiOutcome.TokenRejected => "The server rejected the plugin token — re-pair above.",
+                           // The site's JSON, but not an answer this version knows.
+                           ApiOutcome.Ok => $"Upload failed: the site's answer (HTTP {result.Status}) wasn't one this version knows. Check /xlplugins for an update.",
+                           _ => $"Upload failed. {ServerStatus.Describe(result)}",
+                       },
                        isError: true);
                 break;
         }

@@ -132,8 +132,9 @@ names in the file are in English, whatever your client's language.
   an update; syncing goes on.
 - **"Can't reach the site", "That address doesn't answer like the site" or
   "The site refused this account"** on the Status tab: the line says what the
-  site (or something in front of it) answered, and when the plugin tries
-  again. Check the Server URL (it should be `https://subs.bnuuy.gg`).
+  site (or something in front of it) answered, and "Can't reach the site"
+  also says when the plugin tries again. Check the Server URL (it should be
+  `https://subs.bnuuy.gg`).
   Voyages are kept and sent once the site answers. After you change the
   Server URL or the token, the plugin waits a few seconds before it tries
   again, so a half-typed address is never used.

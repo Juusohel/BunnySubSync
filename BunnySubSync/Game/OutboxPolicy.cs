@@ -167,8 +167,8 @@ public static class OutboxResults
     }
 
     /// <summary>Applies the rows of a 200 to their entries. A row the answer
-    /// doesn't mention is left as it was and goes again on the next
-    /// push.</summary>
+    /// doesn't mention, or answers with no status, is left as it was and goes
+    /// again on the next push.</summary>
     /// <param name="markLinkStale">Clears the entry's submarine link.</param>
     /// <param name="chat">Queues a chat line.</param>
     public static void Apply(
@@ -184,6 +184,14 @@ public static class OutboxResults
             if (!byId.TryGetValue(result.ExternalVoyageId, out var item))
             {
                 Plugin.Log.Warning($"Push result for unknown external id {result.ExternalVoyageId}");
+                continue;
+            }
+
+            // The site names every row's outcome. A row with no status says
+            // nothing about the voyage, so it is never taken as sent.
+            if (string.IsNullOrWhiteSpace(result.Status))
+            {
+                Plugin.Log.Warning($"Push result for '{result.ExternalVoyageId}' has no status; left as it was");
                 continue;
             }
 

@@ -174,26 +174,27 @@ public class MainWindow : Window, IDisposable
         // Saved on every keystroke, trimmed, so a pasted token is never lost
         // to a window closed too soon. Nothing is sent until the field has
         // been still for a few seconds, so a half-typed address is never
-        // tried.
+        // tried. The change is marked before the new value is saved, so a
+        // push that reads the setting always waits for it.
         ImGui.SetNextItemWidth(300);
         if (ImGui.InputText("Server URL", ref serverUrlInput, 256))
         {
-            plugin.Configuration.ServerUrl = serverUrlInput.Trim();
-            plugin.Configuration.Save();
             var now = DateTime.UtcNow;
             status.OnAddressChanged(now);
             outbox.OnConnectionChanged(now);
+            plugin.Configuration.ServerUrl = serverUrlInput.Trim();
+            plugin.Configuration.Save();
         }
 
         ImGui.SetNextItemWidth(300);
         var flags = revealToken ? ImGuiInputTextFlags.None : ImGuiInputTextFlags.Password;
         if (ImGui.InputText("Plugin token", ref apiTokenInput, 256, flags))
         {
-            plugin.Configuration.ApiToken = apiTokenInput.Trim();
-            plugin.Configuration.Save();
             var now = DateTime.UtcNow;
             status.OnTokenChanged(now);
             outbox.OnConnectionChanged(now);
+            plugin.Configuration.ApiToken = apiTokenInput.Trim();
+            plugin.Configuration.Save();
         }
 
         ImGui.SameLine();
