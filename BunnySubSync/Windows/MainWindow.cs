@@ -30,6 +30,7 @@ public class MainWindow : Window, IDisposable
     private readonly SyncService sync;
     private readonly Outbox outbox;
     private readonly GameDataUploader gameData;
+    private readonly ServerStatus status;
 
     private string serverUrlInput;
     private string apiTokenInput;
@@ -82,11 +83,12 @@ public class MainWindow : Window, IDisposable
     public MainWindow(
         Plugin plugin, VoyageJournal journal, VoyageAssembler assembler, VoyageSimulator simulator,
         SubSnapshotService snapshots, SyncService sync, Outbox outbox, BackfillService backfill,
-        GameDataUploader gameData)
+        GameDataUploader gameData, ServerStatus status)
         : base("Bunny Sub Sync##BunnySubSyncMainWindow")
     {
         this.backfill = backfill;
         this.gameData = gameData;
+        this.status = status;
         SizeConstraints = new WindowSizeConstraints
         {
             MinimumSize = new Vector2(480, 360),
@@ -167,20 +169,31 @@ public class MainWindow : Window, IDisposable
             ImGui.Spacing();
         }
 
+        DrawServerLines();
+
+        // Saved on every keystroke, trimmed, so a pasted token is never lost
+        // to a window closed too soon. Nothing is sent until the field has
+        // been still for a few seconds, so a half-typed address is never
+        // tried.
         ImGui.SetNextItemWidth(300);
         if (ImGui.InputText("Server URL", ref serverUrlInput, 256))
         {
-            plugin.Configuration.ServerUrl = serverUrlInput;
+            plugin.Configuration.ServerUrl = serverUrlInput.Trim();
             plugin.Configuration.Save();
+            var now = DateTime.UtcNow;
+            status.OnAddressChanged(now);
+            outbox.OnConnectionChanged(now);
         }
 
         ImGui.SetNextItemWidth(300);
         var flags = revealToken ? ImGuiInputTextFlags.None : ImGuiInputTextFlags.Password;
         if (ImGui.InputText("Plugin token", ref apiTokenInput, 256, flags))
         {
-            plugin.Configuration.ApiToken = apiTokenInput;
+            plugin.Configuration.ApiToken = apiTokenInput.Trim();
             plugin.Configuration.Save();
-            outbox.OnTokenChanged();
+            var now = DateTime.UtcNow;
+            status.OnTokenChanged(now);
+            outbox.OnConnectionChanged(now);
         }
 
         ImGui.SameLine();
@@ -225,6 +238,41 @@ public class MainWindow : Window, IDisposable
 
         ImGui.Spacing();
         DrawGameDataSection();
+    }
+
+    /// <summary>What the site last said: a refusal (red, or muted for "slow
+    /// down"), a newer version, a notice.</summary>
+    private void DrawServerLines()
+    {
+        var view = status.View();
+        var drew = false;
+        if (view.Refusal is { } refusal)
+        {
+            var color = refusal.Kind == RefusalKind.SlowDown ? MutedColor : ErrorColor;
+            using (ImRaii.PushColor(ImGuiCol.Text, color))
+                ImGui.TextWrapped(ServerStatus.Describe(refusal, outbox.WaitingCount(), DateTime.UtcNow));
+            drew = true;
+        }
+
+        if (view.UpdateAvailable)
+        {
+            using (ImRaii.PushColor(ImGuiCol.Text, MutedColor))
+                ImGui.TextWrapped(
+                    "A newer version of the plugin is available"
+                    + (view.UpdateVersion is { } version ? $" ({version})" : "")
+                    + ". Update it in /xlplugins.");
+            drew = true;
+        }
+
+        if (view.Notice is { } notice)
+        {
+            using (ImRaii.PushColor(ImGuiCol.Text, MutedColor))
+                ImGui.TextWrapped($"Message from the site: {notice}");
+            drew = true;
+        }
+
+        if (drew)
+            ImGui.Spacing();
     }
 
     private void DrawGameDataSection()
@@ -779,16 +827,26 @@ public class MainWindow : Window, IDisposable
         try
         {
             using var client = new ApiClient(plugin.Configuration.ServerUrl, plugin.Configuration.ApiToken);
-            statsResult = await client.StatsAsync(scope).ConfigureAwait(false);
-            statsLoadedAtUtc = DateTime.UtcNow;
-        }
-        catch (UnauthorizedException)
-        {
-            statsError = "Token rejected by the server. Check the token on the Status tab.";
+            var result = await client.StatsAsync(scope).ConfigureAwait(false);
+            // A 403 is this tab's ordinary answer for an FC the account can't
+            // see: only "update required" and the site's signals go further.
+            status.Report(result, ApiCaller.Stats);
+            if (result is { IsOk: true, Value: { } stats })
+            {
+                statsResult = stats;
+                statsLoadedAtUtc = DateTime.UtcNow;
+            }
+            else
+            {
+                statsError = result.Outcome == ApiOutcome.TokenRejected
+                                 ? "Token rejected by the server. Check the token on the Status tab."
+                                 : $"Failed to load stats. {ServerStatus.Describe(result)}";
+                Plugin.Log.Warning($"Stats load failed: {result.Outcome} (HTTP {result.Status?.ToString() ?? "none"})");
+            }
         }
         catch (Exception ex)
         {
-            statsError = $"Failed to load stats: {ex.Message}";
+            statsError = "Failed to load stats; see /xllog.";
             Plugin.Log.Warning(ex, "Stats load failed");
         }
         finally
@@ -947,8 +1005,8 @@ public class MainWindow : Window, IDisposable
     {
         ImGui.Spacing();
         ImGui.TextWrapped(
-            "Exports your SubmarineTracker voyage history as a CSV for the website's Import "
-            + "dialog. Voyages are matched through the Mapping tab, so map your FC(s) and subs "
+            "Exports your SubmarineTracker voyage history as a CSV for Analytics → Import on the "
+            + "website. Voyages are matched through the Mapping tab, so map your FC(s) and subs "
             + "first. Dispatch times are estimated (loot history only stores returns) — rows "
             + "are stamped accordingly.");
         ImGui.Spacing();
@@ -1021,8 +1079,8 @@ public class MainWindow : Window, IDisposable
                             {
                                 File.WriteAllText(path, BackfillService.BuildCsv(rows));
                                 backfillMessageIsError = false;
-                                backfillMessage = $"Wrote {rows.Count} voyage(s) to {path}. Upload it via the website's "
-                                                  + "Import dialog — preview first, and tick the backfill option there.";
+                                backfillMessage = $"Wrote {rows.Count} voyage(s) to {path}. Upload it on the website under "
+                                                  + "Analytics → Import — preview first, and tick \"This is a backfill (estimated timestamps)\" there.";
                             }
                             catch (Exception ex)
                             {
@@ -1275,28 +1333,34 @@ public class MainWindow : Window, IDisposable
 
         try
         {
-            using var client = new ApiClient(serverUrlInput, apiTokenInput);
-            var syncResponse = await client.SyncAsync().ConfigureAwait(false);
+            using var client = new ApiClient(serverUrlInput.Trim(), apiTokenInput.Trim());
+            var result = await client.SyncAsync().ConfigureAwait(false);
+            status.Report(result, ApiCaller.Sync);
 
-            statusIsError = false;
-            statusMessage =
-                $"Linked as {syncResponse.User.Name} — {syncResponse.FreeCompanies.Count} FC(s), " +
-                $"{syncResponse.Submarines.Count} submarine(s), {syncResponse.SalvageItems.Count} catalog item(s).";
-            Plugin.Log.Information(statusMessage);
+            if (result is { IsOk: true, Value: { } syncResponse })
+            {
+                statusIsError = false;
+                statusMessage =
+                    $"Linked as {syncResponse.User.Name} — {syncResponse.FreeCompanies.Count} FC(s), " +
+                    $"{syncResponse.Submarines.Count} submarine(s), {syncResponse.SalvageItems.Count} catalog item(s).";
+                Plugin.Log.Information(statusMessage);
 
-            // The mapping tab feeds off the same inventory — refresh it too.
-            _ = sync.RefreshAsync();
-        }
-        catch (UnauthorizedException ex)
-        {
-            statusIsError = true;
-            statusMessage = "Token rejected by the server. Check the token and try again.";
-            Plugin.Log.Warning(ex, "Test connection: token rejected");
+                // The mapping tab feeds off the same inventory — refresh it too.
+                _ = sync.RefreshAsync();
+            }
+            else
+            {
+                // A rejected token here pauses nothing: the outbox's own push
+                // decides that.
+                statusIsError = true;
+                statusMessage = ServerStatus.Describe(result);
+                Plugin.Log.Warning($"Test connection: {result.Outcome} (HTTP {result.Status?.ToString() ?? "none"})");
+            }
         }
         catch (Exception ex)
         {
             statusIsError = true;
-            statusMessage = $"Connection failed: {ex.Message}";
+            statusMessage = "Connection failed unexpectedly; see /xllog.";
             Plugin.Log.Error(ex, "Test connection failed");
         }
         finally

@@ -109,9 +109,10 @@ stats**. It's read-only and never changes anything.
 If you've been running **SubmarineTracker**, the **Backfill** tab can export
 its voyage history as a CSV for the website's importer (Analytics → Import) —
 map your FC
-first, scan, export, then upload on the website with the "this is a backfill"
-option ticked. Dispatch times in the export are estimates (the history only
-stores returns).
+first, scan, export, then upload it on the website under **Analytics →
+Import** with **"This is a backfill (estimated timestamps)"** ticked. Dispatch
+times in the export are estimates (the history only stores returns). Item
+names in the file are in English, whatever your client's language.
 
 ## If something isn't working
 
@@ -123,6 +124,19 @@ stores returns).
   exactly that name in the Free Company you picked. Use *copy name*, add it on
   the Fleet page, then *Refresh from server*.
 - **Voyages stop after a game patch**: check `/xlplugins` for an update.
+- **The plugin says it needs an update** ("Update needed" on the Status tab,
+  or a chat line saying the plugin is too old for the site): the site no
+  longer accepts this version. Update it in `/xlplugins`. Nothing is lost:
+  the voyages it recorded wait in its journal and are sent after the update.
+  A muted "A newer version of the plugin is available" line only recommends
+  an update; syncing goes on.
+- **"Can't reach the site", "That address doesn't answer like the site" or
+  "The site refused this account"** on the Status tab: the line says what the
+  site (or something in front of it) answered, and when the plugin tries
+  again. Check the Server URL (it should be `https://subs.bnuuy.gg`).
+  Voyages are kept and sent once the site answers. After you change the
+  Server URL or the token, the plugin waits a few seconds before it tries
+  again, so a half-typed address is never used.
 
 There is more, including the Discord bot, at
 [subs.bnuuy.gg/help](https://subs.bnuuy.gg/help#troubleshooting). Still stuck?
@@ -157,6 +171,10 @@ Write to support@bnuuy.gg.
   rest of each sector's result entry as the game reports it (such as the
   sector's rating). The loot totals are unchanged; the per-sector detail is
   kept for future loot statistics.
+- Every request carries the plugin's version number. The site keeps the
+  version that last connected with your token, and when; its admin page
+  shows only how many accounts use each version. The site uses it to tell
+  an old copy that an update is recommended or needed.
 - The plugin never sends your character's name, your chat or anything else
   about your character. What the website keeps, and how to download or delete
   it, is on its privacy page: https://subs.bnuuy.gg/privacy

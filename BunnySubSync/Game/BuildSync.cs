@@ -46,6 +46,7 @@ public sealed class BuildSync : IDisposable
     private readonly SubSnapshotService snapshots;
     private readonly Configuration configuration;
     private readonly SyncService sync;
+    private readonly ServerStatus status;
 
     // Config writes happen on the framework thread, like the Mapping tab's.
     private readonly ConcurrentQueue<Action> onFramework = new();
@@ -74,11 +75,12 @@ public sealed class BuildSync : IDisposable
     private int consecutiveFailures;
     private string? rejectedToken;
 
-    public BuildSync(SubSnapshotService snapshots, Configuration configuration, SyncService sync)
+    public BuildSync(SubSnapshotService snapshots, Configuration configuration, SyncService sync, ServerStatus status)
     {
         this.snapshots = snapshots;
         this.configuration = configuration;
         this.sync = sync;
+        this.status = status;
         Plugin.Framework.Update += OnTick;
     }
 
@@ -103,7 +105,8 @@ public sealed class BuildSync : IDisposable
                 apply();
 
             var now = DateTime.UtcNow;
-            if (now < nextCheckUtc || Volatile.Read(ref pushing) == 1)
+            // Nothing goes out while the address or the token is being typed.
+            if (now < nextCheckUtc || Volatile.Read(ref pushing) == 1 || !status.Settled(now))
                 return;
             nextCheckUtc = now.AddSeconds(CheckIntervalSeconds);
 
@@ -256,12 +259,15 @@ public sealed class BuildSync : IDisposable
             try
             {
                 using var client = new ApiClient(serverUrl, token);
-                var inventory = await client.SyncAsync().ConfigureAwait(false);
-                onFramework.Enqueue(() => ownInventory = inventory);
-            }
-            catch (UnauthorizedException)
-            {
-                // The push path reports a rejected token.
+                var result = await client.SyncAsync().ConfigureAwait(false);
+                // A background read: only "update required" and the site's
+                // signals go beyond this class (the push reports the rest).
+                status.Report(result, ApiCaller.Build);
+                if (result is { IsOk: true, Value: { } inventory })
+                    onFramework.Enqueue(() => ownInventory = inventory);
+                else if (result.Outcome != ApiOutcome.TokenRejected) // the push path reports a rejected token
+                    Plugin.Log.Warning(
+                        $"Build sync: couldn't load the site's submarine list ({result.Outcome}); retrying in {InventoryRetryMinutes} min");
             }
             catch (Exception ex)
             {
@@ -288,29 +294,44 @@ public sealed class BuildSync : IDisposable
                     Unlocks = batch.Unlocks?.Wire,
                 };
 
-                var response = await client.PushBuildAsync(request).ConfigureAwait(false)
-                               ?? throw new InvalidOperationException("the server's answer wasn't recognised (is the site up to date?)");
+                var result = await client.PushBuildAsync(request).ConfigureAwait(false);
+                status.Report(result, ApiCaller.Build);
+                if (result.Outcome == ApiOutcome.TokenRejected)
+                {
+                    rejectedToken = token;
+                    Plugin.Log.Warning("Build sync stopped: the server rejected the plugin token");
+                    return;
+                }
+
+                // Anything but the site's own answer (an error, a refusal, a
+                // 200 that isn't the site's JSON) marks nothing sent.
+                if (result is not { IsOk: true, Value: { } response })
+                {
+                    BackOff($"{result.Outcome} (HTTP {result.Status?.ToString() ?? "none"})");
+                    return;
+                }
+
                 onFramework.Enqueue(() => MarkSent(batch, response));
             }
 
             consecutiveFailures = 0;
         }
-        catch (UnauthorizedException)
-        {
-            rejectedToken = token;
-            Plugin.Log.Warning("Build sync stopped: the server rejected the plugin token");
-        }
         catch (Exception ex)
         {
-            consecutiveFailures++;
-            var delayMinutes = Math.Min(1 << Math.Min(consecutiveFailures - 1, 10), BackoffCapMinutes);
-            nextCheckUtc = DateTime.UtcNow.AddMinutes(delayMinutes);
-            Plugin.Log.Warning(ex, $"Build sync failed (attempt {consecutiveFailures}); retrying in {delayMinutes} min");
+            BackOff(ex.Message);
         }
         finally
         {
             Volatile.Write(ref pushing, 0);
         }
+    }
+
+    private void BackOff(string why)
+    {
+        consecutiveFailures++;
+        var delayMinutes = Math.Min(1 << Math.Min(consecutiveFailures - 1, 10), BackoffCapMinutes);
+        nextCheckUtc = DateTime.UtcNow.AddMinutes(delayMinutes);
+        Plugin.Log.Warning($"Build sync failed (attempt {consecutiveFailures}): {why}; retrying in {delayMinutes} min");
     }
 
     /// <summary>Framework thread: remember what the site now has. An answered

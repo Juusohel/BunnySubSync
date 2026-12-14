@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using BunnySubSync.Api;
+using Dalamud.Game;
 using Lumina.Excel.Sheets;
 
 namespace BunnySubSync.Game;
@@ -236,7 +237,8 @@ public sealed class BackfillService(Configuration configuration, SyncService syn
     private ScanResult Resolve(List<RawVoyage> voyages, Dictionary<(ulong, uint), SubBuild> builds)
     {
         var inventory = sync.Last!;
-        var itemSheet = Plugin.DataManager.GetExcelSheet<Item>();
+        // English, like the site's catalog, whatever the client's language.
+        var itemSheet = Plugin.DataManager.GetExcelSheet<Item>(ClientLanguage.English);
         var mappable = new List<VoyageRow>();
         var skipped = 0;
 

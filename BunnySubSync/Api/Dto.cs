@@ -172,6 +172,11 @@ public sealed class PushRowResult
     [JsonPropertyName("deployment_id")] public int? DeploymentId { get; set; }
     [JsonPropertyName("unmatched_items")] public List<string> UnmatchedItems { get; set; } = new();
     [JsonPropertyName("message")] public string? Message { get; set; }
+
+    // On an "error" row: "submarine_not_found" (the submarine isn't one this
+    // account may write; its link is cleared), "unreadable_row" (the site
+    // couldn't read the row) or "refused". Null from an older site.
+    [JsonPropertyName("code")] public string? Code { get; set; }
 }
 
 // Response of GET /api/plugin/v1/stats — the in-game overlay aggregate.
@@ -280,8 +285,10 @@ public sealed class GameDataRank
     [JsonPropertyName("favor_bonus")] public byte FavorBonus { get; set; }
 }
 
-// 200 body: "created" (a new version, now current) or "unchanged" (already
-// stored with the same numbers). 403/409 bodies carry error + message instead.
+// 200 body: "created" (a new version, stored: it may wait for an admin on the
+// site before it becomes current) or "unchanged" (already stored with the
+// same numbers). The plugin treats both as done. 403/409 bodies carry error +
+// message instead.
 public sealed class GameDataUploadResponse
 {
     [JsonPropertyName("status")] public string? Status { get; set; }

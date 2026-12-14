@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using BunnySubSync.Api;
@@ -23,15 +22,17 @@ namespace BunnySubSync.Game;
 public sealed class GameDataUploader
 {
     private readonly Configuration configuration;
+    private readonly ServerStatus status;
     private int running; // 0/1 via Interlocked
 
     public bool Busy => Volatile.Read(ref running) == 1;
     public string? LastMessage { get; private set; }
     public bool LastMessageIsError { get; private set; }
 
-    public GameDataUploader(Configuration configuration)
+    public GameDataUploader(Configuration configuration, ServerStatus status)
     {
         this.configuration = configuration;
+        this.status = status;
     }
 
     /// <summary>The client's game version (its ffxivgame.ver), e.g. 2026.10.06.0000.0000.</summary>
@@ -118,34 +119,29 @@ public sealed class GameDataUploader
         var upload = ReadFromGame();
         var version = upload.GameVersion;
 
-        GameDataUploadResult result;
-        try
-        {
-            using var client = new ApiClient(configuration.ServerUrl, configuration.ApiToken);
+        ApiResult<GameDataUploadResponse> result;
+        using (var client = new ApiClient(configuration.ServerUrl, configuration.ApiToken))
             result = await client.UploadGameDataAsync(upload).ConfigureAwait(false);
-        }
-        catch (UnauthorizedException)
-        {
-            // Voyage pushes surface and pause on this themselves; here it's
-            // just a failed attempt.
-            Report("The server rejected the plugin token — re-pair above.", isError: true);
-            return;
-        }
 
-        switch (result.StatusCode)
+        // 403 is this route's ordinary answer for every account that isn't an
+        // admin, so only "update required" and the site's two signals are
+        // reported beyond this section.
+        status.Report(result, ApiCaller.GameData);
+
+        switch (result.Status)
         {
             // Only our own answer counts: a 200 without it (an older server
-            // whose SPA fallback answers unknown routes, a proxy page) must not
+            // whose web app answers unknown routes, a proxy page) must not
             // mark the version sent, or it would never be retried.
-            case HttpStatusCode.OK when result.Body?.Status is "created" or "unchanged":
+            case 200 when result.Value?.Status is "created" or "unchanged":
                 MarkSent(version);
-                Plugin.Log.Information($"Game data {version}: {result.Body?.Status}");
-                Report(result.Body?.Status == "created"
+                Plugin.Log.Information($"Game data {version}: {result.Value.Status}");
+                Report(result.Value.Status == "created"
                            ? $"Uploaded game data {version}."
                            : $"Game data {version} is already up to date on the server.",
                        isError: false);
                 break;
-            case HttpStatusCode.Forbidden:
+            case 403:
                 // Only admin accounts may upload — nothing to do for this
                 // account, so don't ask again until the next game version.
                 MarkSent(version);
@@ -153,15 +149,22 @@ public sealed class GameDataUploader
                 if (manual)
                     Report("This account doesn't upload game data (admin accounts only) — nothing to do.", isError: false);
                 break;
-            case HttpStatusCode.Conflict:
+            case 409:
                 // The same version is stored with different numbers: this
                 // build's export differs from the one that uploaded first.
-                Plugin.Log.Error($"Game data {version}: server holds different numbers for this version — {result.Body?.Message}");
+                Plugin.Log.Error($"Game data {version}: server holds different numbers for this version — {result.Message}");
                 Report($"Server already has different numbers for {version}; nothing changed. Report this.", isError: true);
                 break;
             default:
-                Plugin.Log.Warning($"Game data {version}: server answered {(int)result.StatusCode}; retrying on next load");
-                Report($"Upload failed (HTTP {(int)result.StatusCode}).", isError: true);
+                // Voyage pushes surface and pause on a rejected token
+                // themselves; here every other answer is a failed attempt,
+                // retried on the next load.
+                Plugin.Log.Warning(
+                    $"Game data {version}: {result.Outcome} (HTTP {result.Status?.ToString() ?? "none"}); retrying on next load");
+                Report(result.Outcome == ApiOutcome.TokenRejected
+                           ? "The server rejected the plugin token — re-pair above."
+                           : $"Upload failed. {ServerStatus.Describe(result)}",
+                       isError: true);
                 break;
         }
     }

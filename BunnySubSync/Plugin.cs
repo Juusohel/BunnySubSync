@@ -39,6 +39,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly VoyageResultHook voyageResultHook;
     private readonly VoyageAssembler voyageAssembler;
     private readonly VoyageSimulator voyageSimulator;
+    private readonly ServerStatus serverStatus;
     private readonly SyncService syncService;
     private readonly Outbox outbox;
     private readonly BackfillService backfillService;
@@ -53,17 +54,18 @@ public sealed class Plugin : IDalamudPlugin
         voyageJournal = new VoyageJournal(PluginInterface.GetPluginConfigDirectory());
         subSnapshots = new SubSnapshotService(voyageEvents);
         voyageAssembler = new VoyageAssembler(voyageEvents, voyageJournal, subSnapshots, Configuration);
-        outbox = new Outbox(voyageEvents, voyageJournal, Configuration);
-        syncService = new SyncService(Configuration);
-        buildSync = new BuildSync(subSnapshots, Configuration, syncService);
+        serverStatus = new ServerStatus();
+        outbox = new Outbox(voyageEvents, voyageJournal, Configuration, serverStatus);
+        syncService = new SyncService(Configuration, serverStatus);
+        buildSync = new BuildSync(subSnapshots, Configuration, syncService, serverStatus);
         voyageResultHook = new VoyageResultHook(voyageEvents);
         voyageSimulator = new VoyageSimulator(voyageEvents);
         backfillService = new BackfillService(Configuration, syncService);
-        gameDataUploader = new GameDataUploader(Configuration);
+        gameDataUploader = new GameDataUploader(Configuration, serverStatus);
 
         MainWindow = new MainWindow(
             this, voyageJournal, voyageAssembler, voyageSimulator, subSnapshots, syncService, outbox,
-            backfillService, gameDataUploader);
+            backfillService, gameDataUploader, serverStatus);
         WindowSystem.AddWindow(MainWindow);
 
         CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)

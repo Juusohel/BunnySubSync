@@ -12,9 +12,11 @@ namespace BunnySubSync.Game;
 /// <summary>
 /// Drains the journal to the server. Below the seam: consumes
 /// journal entries + config mapping only. Cadence: every 60s and immediately
-/// on new work; transport failure → exponential backoff (1, 2, 4 … cap 30
-/// min); 401 → pause until the token changes. The stable idempotency key
-/// makes every retry safe.
+/// on new work; what each answer does to the timing is
+/// <see cref="OutboxPolicy"/> (401 → pause until the token changes; "update
+/// required" → every 30 min; anything else → backoff 1, 2, 4 … 30 min), and
+/// what a 200's rows do is <see cref="OutboxResults"/>. No answer to a whole
+/// request changes a row. The stable idempotency key makes every retry safe.
 ///
 /// Mapping gating, adapted to the journal model: voyages whose
 /// mapping is *missing* stay Queued with a visible "waiting" reason (mapping
@@ -24,28 +26,41 @@ namespace BunnySubSync.Game;
 public sealed class Outbox : IDisposable
 {
     private const int MaxBatch = 50; // server-side MAX_BATCH_SIZE
-    private const int NormalCadenceSeconds = 60;
-    private const int BackoffCapMinutes = 30;
 
     private readonly VoyageEvents events;
     private readonly VoyageJournal journal;
     private readonly Configuration configuration;
+    private readonly ServerStatus status;
     private readonly ConcurrentQueue<string> pendingChat = new();
 
-    private int draining; // 0/1 via Interlocked
-    private DateTime nextAttemptUtc = DateTime.MinValue;
-    private int consecutiveFailures;
+    private readonly object scheduleLock = new();
+    private OutboxSchedule schedule = OutboxSchedule.Start;
 
-    public bool Paused { get; private set; }
+    // Bumped on every change of the address or the token: an answer to a push
+    // sent before the change says nothing about the new settings.
+    private int settingsGeneration;
+
+    private int draining; // 0/1 via Interlocked
+
+    public bool Paused
+    {
+        get
+        {
+            lock (scheduleLock)
+                return schedule.Paused;
+        }
+    }
+
     public string? PausedReason { get; private set; }
     public DateTime? LastDrainUtc { get; private set; }
     public string? LastDrainSummary { get; private set; }
 
-    public Outbox(VoyageEvents events, VoyageJournal journal, Configuration configuration)
+    public Outbox(VoyageEvents events, VoyageJournal journal, Configuration configuration, ServerStatus status)
     {
         this.events = events;
         this.journal = journal;
         this.configuration = configuration;
+        this.status = status;
 
         // The assembler is subscribed before us (Plugin ctor order), so by the
         // time these fire the journal already has the new entry; and even if
@@ -66,21 +81,26 @@ public sealed class Outbox : IDisposable
     private void OnNewWork(SubDispatched _) => Kick();
     private void OnNewWork(VoyageCompleted _) => Kick();
 
-    /// <summary>Ask for a drain soon. Does not bypass failure backoff — new
-    /// work must not hammer a server that's already down.</summary>
+    /// <summary>Ask for a drain soon. Does not bypass a wait the last answer
+    /// asked for — new work must not hammer a server that's down or refusing
+    /// this version.</summary>
     public void Kick()
     {
-        if (consecutiveFailures == 0)
-            nextAttemptUtc = DateTime.MinValue;
+        lock (scheduleLock)
+            schedule = OutboxPolicy.AfterKick(schedule);
     }
 
-    /// <summary>Status-tab path: the user changed the token — unpause and retry.</summary>
-    public void OnTokenChanged()
+    /// <summary>Status-tab path: the address or the token changed. The pause
+    /// and the backoff go; the next push waits until the change has
+    /// settled.</summary>
+    public void OnConnectionChanged(DateTime nowUtc)
     {
-        Paused = false;
-        PausedReason = null;
-        consecutiveFailures = 0;
-        nextAttemptUtc = DateTime.MinValue;
+        lock (scheduleLock)
+        {
+            settingsGeneration++;
+            schedule = OutboxPolicy.AfterSettingsChange(nowUtc);
+            PausedReason = null;
+        }
     }
 
     /// <summary>Log-tab Retry on a Failed/Skipped entry: re-queue and drain.</summary>
@@ -95,26 +115,48 @@ public sealed class Outbox : IDisposable
                 e.WaitReason = null;
             }
         });
-        consecutiveFailures = 0;
-        nextAttemptUtc = DateTime.MinValue;
+        lock (scheduleLock)
+            schedule = OutboxPolicy.AfterRetry(schedule);
     }
+
+    /// <summary>Voyages waiting to be sent: collection rows queued, and
+    /// dispatch rows not yet on the site.</summary>
+    public int WaitingCount() =>
+        journal.Snapshot().Count(e => OutboxResults.SendsCollection(e) || OutboxResults.SendsDispatch(e));
 
     private void OnTick(IFramework framework)
     {
         // Chat must go out on the framework thread; drains run on the pool.
         while (pendingChat.TryDequeue(out var msg))
             Plugin.ChatGui.Print(msg);
+        while (status.TryTakeChat(out var line))
+            Plugin.ChatGui.Print(line);
 
-        if (Paused || DateTime.UtcNow < nextAttemptUtc)
-            return;
-        if (Interlocked.CompareExchange(ref draining, 1, 0) != 0)
-            return;
+        var now = DateTime.UtcNow;
+        string serverUrl, token;
+        int generation;
+        lock (scheduleLock)
+        {
+            if (!OutboxPolicy.CanAttempt(schedule, status.SettingsChangedUtc, now))
+                return;
+            if (Interlocked.CompareExchange(ref draining, 1, 0) != 0)
+                return;
 
-        nextAttemptUtc = DateTime.UtcNow.AddSeconds(NormalCadenceSeconds);
-        _ = Task.Run(DrainAsync);
+            // Until the drain answers, the next tick doesn't start another.
+            schedule = OutboxPolicy.BeforePush(schedule, now);
+
+            // The address and the token as they were when the settle check
+            // passed: a keystroke after this is a change the next push waits
+            // for, never one this push uses.
+            serverUrl = configuration.ServerUrl;
+            token = configuration.ApiToken;
+            generation = settingsGeneration;
+        }
+
+        _ = Task.Run(() => DrainAsync(serverUrl, token, generation));
     }
 
-    private async Task DrainAsync()
+    private async Task DrainAsync(string serverUrl, string token, int generation)
     {
         try
         {
@@ -123,32 +165,54 @@ public sealed class Outbox : IDisposable
                 return;
 
             List<PushRow> rows = [.. work.Select(w => w.Row)];
-            PushResponse response;
-            try
+            ApiResult<PushResponse> result;
+            using (var client = new ApiClient(serverUrl, token))
+                result = await client.PushAsync(rows).ConfigureAwait(false);
+
+            var now = DateTime.UtcNow;
+            DateTime retryAt;
+            bool settingsChanged;
+            lock (scheduleLock)
             {
-                using var client = new ApiClient(configuration.ServerUrl, configuration.ApiToken);
-                response = await client.PushAsync(rows).ConfigureAwait(false);
+                // The settings changed while this push was out: its answer is
+                // about the old address or token, so it neither pauses nor
+                // delays the next push.
+                settingsChanged = generation != settingsGeneration;
+                if (!settingsChanged)
+                {
+                    schedule = OutboxPolicy.AfterPush(schedule, result, now);
+                    if (result.Outcome == ApiOutcome.TokenRejected)
+                        PausedReason = "token rejected — re-pair from the Status tab";
+                }
+
+                retryAt = schedule.NextAttemptUtc;
             }
-            catch (UnauthorizedException)
+
+            if (settingsChanged)
             {
-                Paused = true;
-                PausedReason = "token rejected — re-pair from the Status tab";
+                // Rows the site accepted still count.
+                OutboxResults.ApplyAnswer(journal, work, result, configuration.ChatNotifications, MarkLinkStale, pendingChat.Enqueue);
+                return;
+            }
+
+            status.Report(result, ApiCaller.Push, retryAt);
+
+            if (result.Outcome == ApiOutcome.TokenRejected)
+            {
                 pendingChat.Enqueue("[BunnySubSync] Server rejected the plugin token — pushes paused. Re-pair from the Status tab.");
                 Plugin.Log.Warning("Outbox paused: 401 from server");
                 return;
             }
-            catch (Exception ex)
+
+            if (!OutboxResults.ApplyAnswer(journal, work, result, configuration.ChatNotifications, MarkLinkStale, pendingChat.Enqueue)
+                || result.Value is not { } response)
             {
-                consecutiveFailures++;
-                var delayMinutes = Math.Min(1 << Math.Min(consecutiveFailures - 1, 10), BackoffCapMinutes);
-                nextAttemptUtc = DateTime.UtcNow.AddMinutes(delayMinutes);
-                Plugin.Log.Warning(ex, $"Outbox push failed (attempt {consecutiveFailures}) — retrying in {delayMinutes} min");
+                Plugin.Log.Warning(
+                    $"Outbox push not accepted: {result.Outcome} (HTTP {result.Status?.ToString() ?? "none"}) — next try {retryAt:HH:mm:ss} UTC");
                 return;
             }
 
-            consecutiveFailures = 0;
-            ApplyResults(work, response);
-            LastDrainUtc = DateTime.UtcNow;
+            LastDrainUtc = now;
             LastDrainSummary =
                 $"{response.Created} created, {response.Completed} completed, {response.Enriched} enriched, "
                 + $"{response.Duplicates} duplicate, {response.Errors} error(s)";
@@ -164,22 +228,17 @@ public sealed class Outbox : IDisposable
         }
     }
 
-    private sealed record WorkItem(JournalEntry Entry, PushRow Row, bool IsDispatchRow);
-
-    private List<WorkItem> CollectWork()
+    private List<OutboxWorkItem> CollectWork()
     {
-        var work = new List<WorkItem>();
+        var work = new List<OutboxWorkItem>();
 
         foreach (var entry in journal.Snapshot())
         {
             if (work.Count >= MaxBatch)
                 break;
 
-            var isDispatchRow =
-                entry.State == OutboxState.PendingCollection
-                && entry.DispatchRow != null
-                && !entry.DispatchPushed;
-            var isCollectionRow = entry.State == OutboxState.Queued && entry.BuiltRow != null;
+            var isDispatchRow = OutboxResults.SendsDispatch(entry);
+            var isCollectionRow = OutboxResults.SendsCollection(entry);
             if (!isDispatchRow && !isCollectionRow)
                 continue;
 
@@ -190,7 +249,7 @@ public sealed class Outbox : IDisposable
                 case Resolution.Ready:
                     journal.Update(entry, e => e.WaitReason = null);
                     row.SubmarineId = submarineId;
-                    work.Add(new WorkItem(entry, row, isDispatchRow));
+                    work.Add(new OutboxWorkItem(entry, row, isDispatchRow));
                     break;
 
                 case Resolution.Waiting:
@@ -251,72 +310,6 @@ public sealed class Outbox : IDisposable
         submarineId = link.PlatformSubmarineId.Value;
         reason = null;
         return Resolution.Ready;
-    }
-
-    private void ApplyResults(List<WorkItem> work, PushResponse response)
-    {
-        var byId = work.ToDictionary(w => w.Row.ExternalVoyageId);
-
-        foreach (var result in response.Results)
-        {
-            if (!byId.TryGetValue(result.ExternalVoyageId, out var item))
-            {
-                Plugin.Log.Warning($"Push result for unknown external id {result.ExternalVoyageId}");
-                continue;
-            }
-
-            var (entry, isDispatchRow) = (item.Entry, item.IsDispatchRow);
-            var isError = result.Status == "error";
-
-            if (isError && result.Message is { } m && m.Contains("not found", StringComparison.OrdinalIgnoreCase))
-                MarkLinkStale(entry);
-
-            if (isDispatchRow)
-            {
-                journal.Update(entry, e =>
-                {
-                    // 'duplicate' = the server already has this voyage — as
-                    // pushed as it needs to be.
-                    e.DispatchPushed = !isError;
-                    e.WaitReason = isError ? $"dispatch push error: {result.Message}" : null;
-                });
-                if (!isError)
-                    Plugin.Log.Information($"Dispatch push OK for '{entry.SubName}' ({result.Status})");
-                continue;
-            }
-
-            if (isError)
-            {
-                journal.Update(entry, e =>
-                {
-                    e.State = OutboxState.Failed;
-                    e.FailureMessage = $"server error: {result.Message}";
-                });
-                pendingChat.Enqueue($"[BunnySubSync] Push failed for '{entry.SubName}': {result.Message}");
-                continue;
-            }
-
-            journal.Update(entry, e =>
-            {
-                e.State = OutboxState.Sent;
-                e.PushStatus = result.Status;
-                e.FailureMessage = null;
-                e.WaitReason = null;
-                e.UnmatchedItems = result.UnmatchedItems.Count > 0 ? result.UnmatchedItems : null;
-            });
-
-            // Success chatter respects the toggle; warnings and failures
-            // always print (they need action).
-            if (configuration.ChatNotifications)
-            {
-                // 'enriched' is worth calling out — it means a manual web
-                // entry was completed in place by this push.
-                var suffix = result.Status == "enriched" ? " — enriched an existing manual entry" : "";
-                pendingChat.Enqueue($"[BunnySubSync] Voyage pushed: '{entry.SubName}' ({result.Status}){suffix}");
-            }
-            if (entry.UnmatchedItems is { Count: > 0 } unmatched)
-                pendingChat.Enqueue($"[BunnySubSync] ⚠ Unmatched loot (not counted by the site): {string.Join(", ", unmatched)}");
-        }
     }
 
     private void MarkLinkStale(JournalEntry entry)

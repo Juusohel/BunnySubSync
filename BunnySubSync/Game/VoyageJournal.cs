@@ -81,6 +81,12 @@ public sealed class JournalEntry
     /// the collection push alone creates the full row — no coupling.</summary>
     public bool DispatchPushed { get; set; }
 
+    /// <summary>How many times the site refused the dispatch row. At three it
+    /// is no longer sent; the entry stays at sea, so the collection still
+    /// joins it and goes out as usual. Additive: older versions ignore
+    /// it.</summary>
+    public int DispatchRefusals { get; set; }
+
     /// <summary>Server verdict for the collection push: created | completed |
     /// enriched | duplicate.</summary>
     public string? PushStatus { get; set; }
