@@ -45,11 +45,15 @@ manual entries — dispatches as "at sea", collections with loot and timings.
 2. In game: `/bunnysync` → **Status** tab → paste the token → *Test
    connection*. You should see "Linked as <you>".
 3. Visit your workshop once so the plugin sees your submarines, then open the
-   **Mapping** tab → *Refresh from server* → pick your Free Company in the
-   *Platform FC* dropdown, tick
-   **Enabled**, and check each sub linked to its website counterpart
-   (same-named subs link automatically; the *copy name* button helps you
-   create missing ones on the website).
+   **Mapping** tab. Under your Free Company, first tick **Enabled (push this
+   FC's voyages)**, then press *Refresh from server*, pick your Free Company
+   in the *Platform FC* dropdown (it may already be picked), and check each
+   sub linked to its website counterpart (same-named subs link
+   automatically; the *copy name* button helps you create missing ones on
+   the website). Enabled comes first because once a Platform FC is picked,
+   any collected voyage the plugin is holding for a Free Company that isn't
+   ticked Enabled is set aside as "skipped" (see *If something isn't
+   working*).
 
 That's it. Voyages push automatically from then on — the **Log** tab shows
 what went out. Tokens can be revoked/regenerated on the website at any time.
@@ -109,9 +113,10 @@ stats**. It's read-only and never changes anything.
 If you've been running **SubmarineTracker**, the **Backfill** tab can export
 its voyage history as a CSV for the website's importer (Analytics → Import) —
 map your FC
-first, scan, export, then upload on the website with the "this is a backfill"
-option ticked. Dispatch times in the export are estimates (the history only
-stores returns).
+first, scan, export, then upload it on the website under **Analytics →
+Import** with **"This is a backfill (estimated timestamps)"** ticked. Dispatch
+times in the export are estimates (the history only stores returns). Item
+names in the file are in English, whatever your client's language.
 
 ## If something isn't working
 
@@ -122,7 +127,29 @@ stores returns).
 - **A submarine shows "— not linked —"**: the website has no submarine with
   exactly that name in the Free Company you picked. Use *copy name*, add it on
   the Fleet page, then *Refresh from server*.
+- **A voyage shows "skipped" in the Log tab** (with "FC disabled in mapping —
+  not pushed" or "submarine disabled in mapping — not pushed"): the plugin
+  came to send it while its Free Company or its submarine wasn't ticked
+  *Enabled* on the Mapping tab. A skipped voyage is never sent by itself,
+  which is how you keep a submarine's voyages off the site: untick the box at
+  the start of its row on the Mapping tab. To send one after all, tick its
+  Free Company's **Enabled** and its submarine's box, then press *Retry* on
+  its row in the Log tab.
 - **Voyages stop after a game patch**: check `/xlplugins` for an update.
+- **The plugin says it needs an update** ("Update needed" on the Status tab,
+  or a chat line saying the plugin is too old for the site): the site no
+  longer accepts this version. Update it in `/xlplugins`. Nothing is lost:
+  the voyages it recorded wait in its journal and are sent after the update.
+  A muted "A newer version of the plugin is available" line only recommends
+  an update; syncing goes on.
+- **"Can't reach the site", "That address doesn't answer like the site" or
+  "The site refused this account"** on the Status tab: the line says what the
+  site (or something in front of it) answered, and "Can't reach the site"
+  also says when the plugin tries again. Check the Server URL (it should be
+  `https://subs.bnuuy.gg`).
+  Voyages are kept and sent once the site answers. After you change the
+  Server URL or the token, the plugin waits a few seconds before it tries
+  again, so a half-typed address is never used.
 
 There is more, including the Discord bot, at
 [subs.bnuuy.gg/help](https://subs.bnuuy.gg/help#troubleshooting). Still stuck?
@@ -157,6 +184,10 @@ Write to support@bnuuy.gg.
   rest of each sector's result entry as the game reports it (such as the
   sector's rating). The loot totals are unchanged; the per-sector detail is
   kept for future loot statistics.
+- Every request carries the plugin's version number. The site keeps the
+  version that last connected with your token, and when; its admin page
+  shows only how many accounts use each version. The site uses it to tell
+  an old copy that an update is recommended or needed.
 - The plugin never sends your character's name, your chat or anything else
   about your character. What the website keeps, and how to download or delete
   it, is on its privacy page: https://subs.bnuuy.gg/privacy
