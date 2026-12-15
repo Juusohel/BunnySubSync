@@ -55,8 +55,8 @@ public sealed class Plugin : IDalamudPlugin
         subSnapshots = new SubSnapshotService(voyageEvents);
         voyageAssembler = new VoyageAssembler(voyageEvents, voyageJournal, subSnapshots, Configuration);
         serverStatus = new ServerStatus();
-        outbox = new Outbox(voyageEvents, voyageJournal, Configuration, serverStatus);
         syncService = new SyncService(Configuration, serverStatus);
+        outbox = new Outbox(voyageEvents, voyageJournal, Configuration, serverStatus, syncService.Gone);
         buildSync = new BuildSync(subSnapshots, Configuration, syncService, serverStatus);
         voyageResultHook = new VoyageResultHook(voyageEvents);
         voyageSimulator = new VoyageSimulator(voyageEvents);

@@ -157,7 +157,7 @@ public static class OutboxResults
     /// own result in an Ok answer does.</summary>
     public static bool ApplyAnswer(
         VoyageJournal journal, IReadOnlyList<OutboxWorkItem> work, ApiResult<PushResponse> result,
-        bool chatNotifications, Action<JournalEntry> markLinkStale, Action<string> chat)
+        bool chatNotifications, Action<OutboxWorkItem> markLinkStale, Action<string> chat)
     {
         if (result is not { IsOk: true, Value: { } response })
             return false;
@@ -168,20 +168,30 @@ public static class OutboxResults
 
     /// <summary>Applies the rows of a 200 to their entries. A row the answer
     /// doesn't mention, or answers with no status, is left as it was and goes
-    /// again on the next push.</summary>
-    /// <param name="markLinkStale">Clears the entry's submarine link.</param>
+    /// again on the next push. Each row takes one result at most: the site
+    /// answers the rows in the order they were sent, so two rows with the
+    /// same voyage id are told apart by that order.</summary>
+    /// <param name="markLinkStale">The site called the row's submarine gone:
+    /// clears the entry's submarine link.</param>
     /// <param name="chat">Queues a chat line.</param>
     public static void Apply(
         VoyageJournal journal, IReadOnlyList<OutboxWorkItem> work, PushResponse response, bool chatNotifications,
-        Action<JournalEntry> markLinkStale, Action<string> chat)
+        Action<OutboxWorkItem> markLinkStale, Action<string> chat)
     {
-        var byId = new Dictionary<string, OutboxWorkItem>();
-        foreach (var item in work)
-            byId.TryAdd(item.Row.ExternalVoyageId, item);
+        var byId = new Dictionary<string, Queue<OutboxWorkItem>>();
+        foreach (var sent in work)
+        {
+            if (!byId.TryGetValue(sent.Row.ExternalVoyageId, out var sameId))
+                byId[sent.Row.ExternalVoyageId] = sameId = new Queue<OutboxWorkItem>();
+            sameId.Enqueue(sent);
+        }
 
         foreach (var result in response.Results)
         {
-            if (!byId.TryGetValue(result.ExternalVoyageId, out var item))
+            // A second result for an id is the second row's, never the first
+            // row's again: a refused row is not marked sent by the result of
+            // another row that shares its id.
+            if (!byId.TryGetValue(result.ExternalVoyageId, out var waiting) || !waiting.TryDequeue(out var item))
             {
                 Plugin.Log.Warning($"Push result for unknown external id {result.ExternalVoyageId}");
                 continue;
@@ -201,7 +211,7 @@ public static class OutboxResults
             var gone = SubmarineGone(result);
 
             if (gone)
-                markLinkStale(entry);
+                markLinkStale(item);
 
             if (item.IsDispatchRow)
             {

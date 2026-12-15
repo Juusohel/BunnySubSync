@@ -31,6 +31,7 @@ public sealed class Outbox : IDisposable
     private readonly VoyageJournal journal;
     private readonly Configuration configuration;
     private readonly ServerStatus status;
+    private readonly GoneSubmarines gone;
     private readonly ConcurrentQueue<string> pendingChat = new();
 
     private readonly object scheduleLock = new();
@@ -41,6 +42,13 @@ public sealed class Outbox : IDisposable
     private int settingsGeneration;
 
     private int draining; // 0/1 via Interlocked
+
+    // Set when the plugin unloads. A push still out then changes nothing
+    // here any more: after a reload the next copy has already read the
+    // journal, and a late save from this one would put an older list over
+    // its file. The rows go again from there, and the site answers a voyage
+    // it already has as a duplicate.
+    private volatile bool disposed;
 
     public bool Paused
     {
@@ -55,12 +63,15 @@ public sealed class Outbox : IDisposable
     public DateTime? LastDrainUtc { get; private set; }
     public string? LastDrainSummary { get; private set; }
 
-    public Outbox(VoyageEvents events, VoyageJournal journal, Configuration configuration, ServerStatus status)
+    public Outbox(
+        VoyageEvents events, VoyageJournal journal, Configuration configuration, ServerStatus status,
+        GoneSubmarines gone)
     {
         this.events = events;
         this.journal = journal;
         this.configuration = configuration;
         this.status = status;
+        this.gone = gone;
 
         // The assembler is subscribed before us (Plugin ctor order), so by the
         // time these fire the journal already has the new entry; and even if
@@ -73,6 +84,7 @@ public sealed class Outbox : IDisposable
 
     public void Dispose()
     {
+        disposed = true;
         Plugin.Framework.Update -= OnTick;
         events.Dispatched -= OnNewWork;
         events.Completed -= OnNewWork;
@@ -160,6 +172,9 @@ public sealed class Outbox : IDisposable
     {
         try
         {
+            if (disposed)
+                return;
+
             var work = CollectWork();
             if (work.Count == 0)
                 return;
@@ -168,6 +183,10 @@ public sealed class Outbox : IDisposable
             ApiResult<PushResponse> result;
             using (var client = new ApiClient(serverUrl, token))
                 result = await client.PushAsync(rows).ConfigureAwait(false);
+
+            // Unloaded while the push was out: its answer is left alone.
+            if (disposed)
+                return;
 
             var now = DateTime.UtcNow;
             DateTime retryAt;
@@ -312,8 +331,15 @@ public sealed class Outbox : IDisposable
         return Resolution.Ready;
     }
 
-    private void MarkLinkStale(JournalEntry entry)
+    private void MarkLinkStale(OutboxWorkItem item)
     {
+        // The id the row went with, which is the one the site called gone.
+        // The Mapping tab's automatic link skips it until the next inventory
+        // from the site, which may still list it now; a link the player
+        // chooses by hand still goes.
+        gone.Remember(item.Row.SubmarineId);
+
+        var entry = item.Entry;
         if (!configuration.FcMappings.TryGetValue(entry.FcId, out var mapping)
             || !mapping.Subs.TryGetValue(entry.SubRegisterTime, out var link))
             return;

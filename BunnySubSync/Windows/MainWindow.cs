@@ -567,6 +567,11 @@ public class MainWindow : Window, IDisposable
             ? inventory.Submarines
             : inventory.Submarines.Where(s => s.FreeCompanyId == mapping.PlatformFcId).ToList();
 
+        // Site submarines a push was told are gone: the automatic link skips
+        // them until the next Refresh, so a list that still shows one doesn't
+        // link it again and send at once.
+        var gone = sync.Gone.Ids();
+
         ImGui.Spacing();
         foreach (var (register, link) in mapping.Subs.OrderBy(kv => kv.Value.LastKnownName))
         {
@@ -585,18 +590,14 @@ public class MainWindow : Window, IDisposable
             ImGui.Text(link.LastKnownName);
             ImGui.SameLine(220);
 
-            if (link.PlatformSubmarineId == null)
+            // Auto-link: exactly one case-insensitive name match in scope, and
+            // not one the site called gone.
+            if (link.PlatformSubmarineId == null
+                && AutoLink.Pick(scope, link.LastKnownName, gone) is { } picked)
             {
-                // Auto-link: exactly one case-insensitive name match in scope.
-                var matches = scope
-                              .Where(s => string.Equals(s.Name, link.LastKnownName, StringComparison.OrdinalIgnoreCase))
-                              .ToList();
-                if (matches.Count == 1)
-                {
-                    link.PlatformSubmarineId = matches[0].Id;
-                    dirty = true;
-                    Plugin.Log.Information($"Auto-linked sub '{link.LastKnownName}' → platform #{matches[0].Id}");
-                }
+                link.PlatformSubmarineId = picked;
+                dirty = true;
+                Plugin.Log.Information($"Auto-linked sub '{link.LastKnownName}' → platform #{picked}");
             }
 
             var current = scope.FirstOrDefault(s => s.Id == link.PlatformSubmarineId);

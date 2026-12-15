@@ -45,11 +45,15 @@ manual entries — dispatches as "at sea", collections with loot and timings.
 2. In game: `/bunnysync` → **Status** tab → paste the token → *Test
    connection*. You should see "Linked as <you>".
 3. Visit your workshop once so the plugin sees your submarines, then open the
-   **Mapping** tab → *Refresh from server* → pick your Free Company in the
-   *Platform FC* dropdown, tick
-   **Enabled**, and check each sub linked to its website counterpart
-   (same-named subs link automatically; the *copy name* button helps you
-   create missing ones on the website).
+   **Mapping** tab. Under your Free Company, first tick **Enabled (push this
+   FC's voyages)**, then press *Refresh from server*, pick your Free Company
+   in the *Platform FC* dropdown (it may already be picked), and check each
+   sub linked to its website counterpart (same-named subs link
+   automatically; the *copy name* button helps you create missing ones on
+   the website). Enabled comes first because once a Platform FC is picked,
+   any collected voyage the plugin is holding for a Free Company that isn't
+   ticked Enabled is set aside as "skipped" (see *If something isn't
+   working*).
 
 That's it. Voyages push automatically from then on — the **Log** tab shows
 what went out. Tokens can be revoked/regenerated on the website at any time.
@@ -123,6 +127,14 @@ names in the file are in English, whatever your client's language.
 - **A submarine shows "— not linked —"**: the website has no submarine with
   exactly that name in the Free Company you picked. Use *copy name*, add it on
   the Fleet page, then *Refresh from server*.
+- **A voyage shows "skipped" in the Log tab** (with "FC disabled in mapping —
+  not pushed" or "submarine disabled in mapping — not pushed"): the plugin
+  came to send it while its Free Company or its submarine wasn't ticked
+  *Enabled* on the Mapping tab. A skipped voyage is never sent by itself,
+  which is how you keep a submarine's voyages off the site: untick the box at
+  the start of its row on the Mapping tab. To send one after all, tick its
+  Free Company's **Enabled** and its submarine's box, then press *Retry* on
+  its row in the Log tab.
 - **Voyages stop after a game patch**: check `/xlplugins` for an update.
 - **The plugin says it needs an update** ("Update needed" on the Status tab,
   or a chat line saying the plugin is too old for the site): the site no
