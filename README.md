@@ -71,8 +71,10 @@ it appears in the **Mapping** tab under a **"Shared with me"** divider, labeled
 with the owner's name — two identically-named FCs are otherwise
 indistinguishable in the dropdown. Pick it as your Platform FC to contribute
 your voyages to the shared record: pushes land in the owner's FC and dedupe
-against other members' pushes automatically (voyages carry a game-derived id,
-so the same voyage from two members lands once).
+against other members' pushes automatically (each voyage carries an id built
+from the game's number for the Free Company, the submarine's registration
+time and the dispatch time; the site matches on it, or else on submarine and
+time, so the same voyage from two members lands once).
 
 - **View-only** memberships are listed but greyed out as *view only* — you can
   see their numbers in the Stats tab but never push into them.
@@ -81,8 +83,9 @@ so the same voyage from two members lands once).
   collecting plugin won't have seen the dispatch; it back-computes the launch
   time from the voyage's actual in-game schedule and pushes automatically,
   and the server matches it to the dispatcher's "at sea" entry and completes
-  it in place with the dispatcher's original times kept. Voyages collected
-  this way are tagged `[EST]` in their notes.
+  it in place with the dispatcher's original times kept. When the site has no
+  entry from the dispatcher to complete, the voyage is created from the
+  collection alone and tagged `[EST]` in its notes.
 
   The site and the Discord bot show who sent each voyage and who collected
   it. The collector is whoever's game collected it. "Sent by" names the
@@ -93,7 +96,8 @@ so the same voyage from two members lands once).
 - **Voyages sent out while you were away from the workshop** are only seen
   when you come back, so the plugin doesn't use the moment it saw them as the
   launch time. It works the launch time out from the voyage's schedule
-  instead, the same way, and tags the voyage `[EST]`.
+  instead, the same way; if that is the first the site hears of the voyage,
+  the voyage is tagged `[EST]`.
 - **Already built your own FC?** If an in-game sub is already linked to a sub in
   one of *your own* FCs while a shared FC offers a same-named sub, the row shows
   a `(shared?)` hint. Switch the Platform FC dropdown to the shared FC to
@@ -158,7 +162,9 @@ Write to support@bnuuy.gg.
 ## Notes
 
 - The plugin token is stored in plain text in the plugin config (standard for
-  Dalamud plugins); it only grants access to your own submarine data and is
+  Dalamud plugins). Whoever has it can read your submarine data and the Free
+  Companies shared with you, and send voyages to your account and to shared
+  Free Companies you have full access to, so keep it to yourself. It is
   revocable from the website. Changing or resetting your website password
   replaces it, which unpairs the plugin until you paste the new token.
 - On the website, revealing or regenerating the plugin token (*Copy* needs it
@@ -207,10 +213,11 @@ Plugin Locations. The server side lives in the
 
 ## Releasing
 
-Tag `v*` and push — CI builds Release and attaches `latest.zip` to a GitHub
-Release. Then bump `AssemblyVersion` in `BunnySubSync.csproj`'s `<Version>`
-**and** in `repo.json` on `main`; Dalamud offers users the update from the
-raw `repo.json` URL.
+Set the new version in `BunnySubSync.csproj`'s `<Version>` and push that to
+`main`. Tag the commit `v*` and push the tag — CI builds Release and attaches
+`latest.zip` to a GitHub Release. Then set `AssemblyVersion` in `repo.json`
+on `main` to the same version; Dalamud offers users the update from the raw
+`repo.json` URL.
 
 MIT licensed. Game-interop techniques and the submarine part → item table
 adapted from [SubmarineTracker](https://github.com/Infiziert90/SubmarineTracker)
